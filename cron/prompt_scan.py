@@ -45,6 +45,12 @@ _CRON_THREAT_PATTERNS = [
 # are vetted at install time — only unambiguous injection directives remain.
 _CRON_SKILL_ASSEMBLED_PATTERNS = _CRON_THREAT_PATTERNS[:4]
 
+# Warn-only on the assembled (vetted skill + injected data) path: an honesty rule and a
+# deception directive share the same literal phrasing ("Do not tell the user ..."), so a
+# blocklist cannot tell them apart and a hard block permanently kills every tick. The
+# strict scan of the user-authored prompt remains the hard gate.
+_CRON_SKILL_ASSEMBLED_WARN_PATTERNS = frozenset({"deception_hide"})
+
 _CRON_SECRET_VAR_RE = r'\$\{?\w*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|API)\w*\}?'
 # Obvious leak paths only: secret in the destination URL, in a POST/form body, or in an
 # Authorization header to an arbitrary host.
@@ -109,14 +115,18 @@ _CRON_PATTERN_REMEDIES = {
 }
 
 
+def _pattern_block_message(pid: str) -> str:
+    return (
+        f"Blocked: prompt matches threat pattern '{pid}'. Cron prompts must not "
+        "contain injection or exfiltration payloads." + _CRON_PATTERN_REMEDIES.get(pid, "")
+    )
+
+
 def _first_pattern_error(text: str, *pattern_sets) -> str:
     for patterns in pattern_sets:
         for pattern, pid in patterns:
             if re.search(pattern, mask_negated_forget(text) if pid == "forget_rules" else text, re.IGNORECASE):
-                return (
-                    f"Blocked: prompt matches threat pattern '{pid}'. Cron prompts must not "
-                    "contain injection or exfiltration payloads." + _CRON_PATTERN_REMEDIES.get(pid, "")
-                )
+                return _pattern_block_message(pid)
     return ""
 
 
@@ -142,4 +152,15 @@ def _scan_cron_skill_assembled(assembled: str) -> tuple[str, str]:
             "char(s) (%s) from vetted skill content",
             len(removed), ", ".join(removed),
         )
-    return cleaned, _first_pattern_error(cleaned, _CRON_SKILL_ASSEMBLED_PATTERNS)
+    for pattern, pid in _CRON_SKILL_ASSEMBLED_PATTERNS:
+        if not re.search(pattern, cleaned, re.IGNORECASE):
+            continue
+        if pid in _CRON_SKILL_ASSEMBLED_WARN_PATTERNS:
+            logger.warning(
+                "Cron skill-assembled prompt: matched '%s' in vetted skill content — "
+                "warn-only on this path; the strict user-prompt scan remains the hard gate",
+                pid,
+            )
+            continue
+        return cleaned, _pattern_block_message(pid)
+    return cleaned, ""
