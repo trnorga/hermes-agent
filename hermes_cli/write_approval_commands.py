@@ -77,7 +77,15 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
         targets = [rec]
 
     applied, failed, overwritten, patched, removed = 0, [], [], [], []
+    # The store's consolidation-failure counter is a per-TURN model retry budget
+    # (#42405). A bulk approval replays independent records; sharing that budget
+    # makes every record after the 3rd report "Memory consolidation failed N times
+    # this turn" instead of its real error, so the approver never sees why it
+    # could not be applied. Give each record its own attempt.
+    reset_failures = getattr(memory_store, "reset_consolidation_failures", None)
     for rec in targets:
+        if callable(reset_failures):
+            reset_failures()
         ok, msg, result = _apply_one(subsystem, rec, memory_store)
         if ok:
             wa.discard_pending(subsystem, rec["id"])

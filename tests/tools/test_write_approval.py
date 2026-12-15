@@ -153,6 +153,34 @@ def test_handle_approve_all(hermes_home):
     assert wa.pending_count("memory") == 0
     assert len(store.user_entries) == 2
 
+def test_handle_approve_all_gives_each_record_its_own_failure_reason(hermes_home):
+    """`/memory approve all` replayed every pending record against the store's
+    per-TURN consolidation-failure cap: after 3 failing records, the 4th and later
+    reported "Memory consolidation failed N times this turn" instead of their real
+    error (and looked like they were never evaluated). Each record reviewed in one
+    bulk approval is its own attempt, not one turn's retry budget."""
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.memory_tool import MemoryStore
+    from approval import write_approval as wa
+    store = MemoryStore(); store.load_from_disk()
+    store.memory_char_limit = 50
+    store.memory_entries = ["A" * 40]
+    ids = []
+    for i in range(5):
+        rec = wa.stage_write("memory", {"action": "add", "target": "memory",
+                                        "content": f"new fact {i} " + "B" * 80},
+                             summary=f"over budget {i}", origin="background_review")
+        ids.append(rec["id"])
+    out = handle_pending_subcommand(wa.MEMORY, ["approve", "all"], memory_store=store)
+    assert "Approved 0 memory write(s)." in out
+    assert "Memory consolidation failed" not in out
+    for rid in ids:
+        line = next((l for l in out.splitlines() if rid in l), None)
+        assert line is not None, f"{rid} missing from output:\n{out}"
+        assert "would exceed the limit" in line, f"{rid} lost its real reason: {line}"
+    assert wa.pending_count("memory") == 5
+
+
 def test_handle_approve_surfaces_overwritten_entry(hermes_home):
     """#117952: on the /memory approve surface a partial-entry replace must show the
     approver the FULL entry it overwrote — the store's replaced_entries field used to be
